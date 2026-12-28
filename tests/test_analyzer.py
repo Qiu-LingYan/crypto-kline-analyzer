@@ -79,7 +79,8 @@ class TestIndicators(unittest.TestCase):
                 return {"markPrice": "50000.5", "indexPrice": "49990.0",
                         "lastFundingRate": "0.0001", "nextFundingTime": 1700003600000}
             if "openInterestHist" in path:
-                return [{"sumOpenInterest": str(1000 + i * 10)} for i in range(25)]
+                return [{"sumOpenInterest": str(1000 + i * 10),
+                         "timestamp": 1700000000000 + i * 3600 * 1000} for i in range(25)]
             raise AssertionError(path)
 
         with mock.patch.object(ka, "_request_json", side_effect=fake):
@@ -90,6 +91,33 @@ class TestIndicators(unittest.TestCase):
         self.assertAlmostEqual(fx["open_interest_change_24h_pct"], 24.0)
         self.assertIn("next_funding_time", fx)
         self.assertEqual(seen["/futures/data/openInterestHist"]["limit"], 25)
+
+    def test_futures_context_requires_24h_span_for_oi_change(self):
+        def fake(hosts, path, params):
+            if "premiumIndex" in path:
+                return {"markPrice": "50000.5"}
+            if "openInterestHist" in path:
+                return [{"sumOpenInterest": str(1000 + i * 10),
+                         "timestamp": 1700000000000 + i * 3600 * 1000} for i in range(6)]
+            raise AssertionError(path)
+
+        with mock.patch.object(ka, "_request_json", side_effect=fake):
+            fx = ka.fetch_futures_context("NEWUSDT")
+        self.assertAlmostEqual(fx["open_interest"], 1050.0)
+        self.assertNotIn("open_interest_change_24h_pct", fx)
+
+    def test_futures_context_requires_timestamps_for_oi_change(self):
+        def fake(hosts, path, params):
+            if "premiumIndex" in path:
+                return {"markPrice": "50000.5"}
+            if "openInterestHist" in path:
+                return [{"sumOpenInterest": "1000"}, {"sumOpenInterest": "1100"}]
+            raise AssertionError(path)
+
+        with mock.patch.object(ka, "_request_json", side_effect=fake):
+            fx = ka.fetch_futures_context("BTCUSDT")
+        self.assertAlmostEqual(fx["open_interest"], 1100.0)
+        self.assertNotIn("open_interest_change_24h_pct", fx)
 
     def test_futures_context_omits_funding_when_premium_fails(self):
         def fake(hosts, path, params):
