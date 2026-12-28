@@ -326,6 +326,21 @@ class TestPatternsAndSignals(unittest.TestCase):
             self.assertTrue(seen.get("filelike"))
             self.assertTrue(seen.get("open"))
 
+    def test_default_chart_path_stays_inside_charts_directory(self):
+        charts = os.path.join(os.getcwd(), "charts")
+        cases = [
+            ("../../outside", "1d", "OUTSIDE_1d.png"),
+            ("..\\..\\outside", "1h", "OUTSIDE_1h.png"),
+            ("BTC/USDT", "../../evil", "BTC_USDT_evil.png"),
+            ("", "", "SYMBOL_INTERVAL.png"),
+        ]
+        for symbol, interval, expected_name in cases:
+            path = ka.default_chart_path(symbol, interval)
+            self.assertEqual(os.path.dirname(os.path.abspath(path)), charts, symbol)
+            self.assertEqual(os.path.basename(path), expected_name, symbol)
+        self.assertEqual(os.path.basename(ka.default_chart_path("btcusdt", "1d")),
+                         "BTCUSDT_1d.png")
+
     def test_text_reports_both_languages(self):
         rows = ka.add_indicators(make_rows())
         a = ka.build_analysis(rows, "BTCUSDT", "1h",
