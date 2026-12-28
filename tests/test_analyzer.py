@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
@@ -289,6 +290,13 @@ class TestPatternsAndSignals(unittest.TestCase):
 
 
 class TestBacktest(unittest.TestCase):
+    def test_backtest_rejects_invalid_fee(self):
+        for bad in (-1, -0.1, float("nan"), float("inf"), 10000, 20000, "abc"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                backtest.run_backtest(make_rows(100), fee_bps=bad)
+        res = backtest.run_backtest(make_rows(100), fee_bps=0)
+        self.assertEqual(res["fee_bps"], 0)
+
     def test_backtest_metrics(self):
         res = backtest.run_backtest(make_rows(), fee_bps=10, enter=2, exit_at=-1)
         for k in ("strategy_return_pct", "buy_hold_return_pct", "max_drawdown_pct",
@@ -328,6 +336,53 @@ class TestBacktest(unittest.TestCase):
         rows[-1]["close_time"] = rows[-1]["open_time"] + 3599999
         res = backtest.run_backtest(rows, fee_bps=10, enter=2, exit_at=-1)
         self.assertEqual(res["end"], rows[-2]["open_time"])
+
+
+class TestRequestJson(unittest.TestCase):
+    class _Resp:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(self.payload).encode("utf-8")
+
+    def _http_error(self, code, body, headers=None):
+        return urllib.error.HTTPError(
+            "https://example.test", code, "error", headers or {}, io.BytesIO(body.encode("utf-8")))
+
+    def test_rate_limit_honors_retry_after_and_fails_over(self):
+        err = self._http_error(429, '{"msg":"Too many requests"}', {"Retry-After": "1"})
+        with mock.patch.object(ka.urllib.request, "urlopen",
+                               side_effect=[err, self._Resp({"ok": True})]) as up, \
+                mock.patch.object(ka.time, "sleep") as sleep:
+            out = ka._request_json(["https://a.test", "https://b.test"], "/x", {"k": "v"})
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(up.call_count, 2)
+        sleep.assert_called_once_with(1.0)
+
+    def test_rate_limit_retry_after_is_capped(self):
+        err = self._http_error(418, '{"msg":"banned"}', {"Retry-After": "120"})
+        with mock.patch.object(ka.urllib.request, "urlopen",
+                               side_effect=[err, self._Resp({"ok": True})]), \
+                mock.patch.object(ka.time, "sleep") as sleep:
+            ka._request_json(["https://a.test", "https://b.test"], "/x", {})
+        sleep.assert_called_once_with(ka.MAX_RETRY_AFTER_SECONDS)
+
+    def test_rate_limit_error_keeps_api_message(self):
+        err = self._http_error(429, '{"msg":"Too many requests; IP banned"}')
+        with mock.patch.object(ka.urllib.request, "urlopen", side_effect=err), \
+                mock.patch.object(ka.time, "sleep") as sleep:
+            with self.assertRaises(RuntimeError) as ctx:
+                ka._request_json(["https://a.test"], "/x", {})
+        self.assertIn("HTTP 429", str(ctx.exception))
+        self.assertIn("IP banned", str(ctx.exception))
+        sleep.assert_not_called()
 
 
 class TestMultiTimeframe(unittest.TestCase):
