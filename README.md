@@ -236,7 +236,7 @@ flowchart LR
 | `scripts/multi_timeframe.py` | Multi-timeframe table and combined score |
 | `scripts/batch_analyze.py` | Loop over several symbols |
 | `scripts/backtest.py` | Next-bar score backtest with fees and drawdown |
-| `tests/` | 23 offline unit tests (synthetic candles, no network) |
+| `tests/` | 26 offline unit tests (synthetic candles, no network) |
 | `install.sh` | Copies the skill into agent skill folders |
 
 The core scripts import only the Python standard library. `matplotlib` is imported lazily

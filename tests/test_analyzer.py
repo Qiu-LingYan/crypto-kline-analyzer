@@ -249,6 +249,24 @@ class TestPatternsAndSignals(unittest.TestCase):
             with open(link, "rb") as f:
                 self.assertTrue(f.read(8).startswith(b"\x89PNG"))
 
+    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "matplotlib not installed")
+    def test_plot_keeps_mkstemp_descriptor_open_for_savefig(self):
+        import matplotlib.figure
+        seen = {}
+
+        def spy(fig, fname, *a, **kw):
+            seen["filelike"] = hasattr(fname, "fileno") and hasattr(fname, "write")
+            seen["open"] = not getattr(fname, "closed", True)
+            fname.write(b"\x89PNG\r\n\x1a\n")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(matplotlib.figure.Figure, "savefig", spy):
+            out = os.path.join(tmp, "chart.png")
+            rows = ka.add_indicators(make_rows(30))
+            self.assertTrue(ka.plot_chart(rows, "BTCUSDT", "1h", out))
+            self.assertTrue(seen.get("filelike"))
+            self.assertTrue(seen.get("open"))
+
     def test_text_reports_both_languages(self):
         rows = ka.add_indicators(make_rows())
         a = ka.build_analysis(rows, "BTCUSDT", "1h",
