@@ -292,6 +292,26 @@ class TestPatternsAndSignals(unittest.TestCase):
         self.assertNotIn("Chart saved:", buf.getvalue())
         self.assertIn("Chart saved:", err.getvalue())
 
+    def test_chart_saved_path_is_sanitized_for_terminal(self):
+        rows = make_rows(80)
+        evil_path = os.path.join(tempfile.gettempdir(), "chart\x1b[31m\u202e.png")
+        for json_mode in (False, True):
+            argv = ["kline_analyzer.py", "--limit", "80"]
+            if json_mode:
+                argv.append("--json")
+            argv += ["--output", evil_path]
+            buf, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(ka, "fetch_klines", return_value=[dict(r) for r in rows]), \
+                    mock.patch.object(ka, "plot_chart", return_value=True) as plot, \
+                    mock.patch.object(sys, "argv", argv), \
+                    redirect_stdout(buf), redirect_stderr(err):
+                ka.main()
+            self.assertEqual(plot.call_args[0][3], evil_path)
+            shown = err.getvalue() if json_mode else buf.getvalue()
+            self.assertIn("Chart saved:", shown)
+            self.assertNotIn("\x1b", shown)
+            self.assertNotIn("\u202e", shown)
+
     @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "matplotlib not installed")
     def test_plot_replaces_symlink_instead_of_following_it(self):
         with tempfile.TemporaryDirectory() as tmp:
