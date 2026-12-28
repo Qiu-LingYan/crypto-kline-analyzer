@@ -177,6 +177,24 @@ class TestPatternsAndSignals(unittest.TestCase):
         self.assertIn(("Shooting star", "流星线", -1), pats)
         self.assertNotIn("Hanging man", [p[0] for p in pats])
 
+    def test_upper_shadow_after_decline_is_inverted_hammer(self):
+        rows = [
+            {"open": 110.0, "high": 110.0, "low": 109.0, "close": 110.0},
+            {"open": 110.0, "high": 110.0, "low": 100.0, "close": 100.0},
+            {"open": 100.0, "high": 103.5, "low": 99.8, "close": 101.0},
+        ]
+        pats = ka.detect_patterns(rows)
+        self.assertIn(("Inverted hammer", "倒锤子线", 1), pats)
+        self.assertNotIn("Shooting star", [p[0] for p in pats])
+        flat = [
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0},
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0},
+            {"open": 100.0, "high": 103.5, "low": 99.8, "close": 101.0},
+        ]
+        pats = ka.detect_patterns(flat)
+        self.assertIn(("Inverted hammer", "倒锤子线", 0), pats)
+        self.assertNotIn("Shooting star", [p[0] for p in pats])
+
     def test_analysis_shape_and_probabilities(self):
         rows = ka.add_indicators(make_rows())
         a = ka.build_analysis(rows, "btcusdt", "1h", realtime=None, futures=None)
@@ -374,6 +392,31 @@ class TestPatternsAndSignals(unittest.TestCase):
             self.assertTrue(ka.plot_chart(rows, "BTCUSDT", "1h", out))
             self.assertTrue(seen.get("filelike"))
             self.assertTrue(seen.get("open"))
+
+    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "matplotlib not installed")
+    def test_chart_colors_match_report_green_up_red_down(self):
+        import matplotlib.colors
+        import matplotlib.figure
+        captured = {}
+
+        def spy(fig, fname, *a, **kw):
+            captured["fig"] = fig
+            fname.write(b"\x89PNG\r\n\x1a\n")
+
+        rows = ka.add_indicators(make_rows(12))
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(matplotlib.figure.Figure, "savefig", spy):
+            out = os.path.join(tmp, "chart.png")
+            self.assertTrue(ka.plot_chart(rows, "BTCUSDT", "1h", out))
+        candle_ax, volume_ax = captured["fig"].axes
+        up_rgba = matplotlib.colors.to_rgba("#2ca02c")
+        down_rgba = matplotlib.colors.to_rgba("#d62728")
+        self.assertIn(True, [r["close"] >= r["open"] for r in rows])
+        self.assertIn(False, [r["close"] >= r["open"] for r in rows])
+        for i, r in enumerate(rows):
+            expected = up_rgba if r["close"] >= r["open"] else down_rgba
+            self.assertEqual(tuple(candle_ax.patches[i].get_facecolor()), expected, i)
+            self.assertEqual(tuple(volume_ax.patches[i].get_facecolor()), expected, i)
 
     def test_default_chart_path_stays_inside_charts_directory(self):
         charts = os.path.join(os.getcwd(), "charts")

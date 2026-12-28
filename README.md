@@ -78,9 +78,9 @@ python3 scripts/backtest.py --symbol BTCUSDT --interval 4h --limit 1000 --fee-bp
 plus a one-time snapshot of the 24h ticker with `--realtime` (latest price, 24h change,
 high/low and quote volume — fetched once, not a live stream).
 
-**Candlestick patterns** — Doji, Hammer, Hanging man / shooting star, Bullish engulfing,
-Bearish engulfing (textbook body/wick definitions, applied to the latest bar and the two
-bars before it).
+**Candlestick patterns** — Doji, Hammer, Inverted hammer, Hanging man / shooting star,
+Bullish engulfing, Bearish engulfing (textbook body/wick definitions, applied to the latest
+bar and the two bars before it).
 
 **Volume** — last-bar volume vs the prior 5-bar and 20-bar averages, with a volume-price
 read (for example, "heavy volume — falling (selling pressure)").
