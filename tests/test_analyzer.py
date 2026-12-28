@@ -367,6 +367,7 @@ class TestRequestJson(unittest.TestCase):
     class _Resp:
         def __init__(self, payload):
             self.payload = payload
+            self._buf = json.dumps(payload).encode("utf-8")
 
         def __enter__(self):
             return self
@@ -374,8 +375,12 @@ class TestRequestJson(unittest.TestCase):
         def __exit__(self, *exc):
             return False
 
-        def read(self):
-            return json.dumps(self.payload).encode("utf-8")
+        def read(self, size=-1):
+            if size is None or size < 0:
+                data, self._buf = self._buf, b""
+                return data
+            data, self._buf = self._buf[:size], self._buf[size:]
+            return data
 
     def _http_error(self, code, body, headers=None):
         return urllib.error.HTTPError(
@@ -408,6 +413,37 @@ class TestRequestJson(unittest.TestCase):
         self.assertIn("HTTP 429", str(ctx.exception))
         self.assertIn("IP banned", str(ctx.exception))
         sleep.assert_not_called()
+
+    def test_oversized_success_body_is_rejected_before_parsing(self):
+        resp = self._Resp({"ok": True})
+        with mock.patch.object(ka.urllib.request, "urlopen", side_effect=[resp]), \
+                mock.patch.object(ka, "MAX_RESPONSE_BYTES", 5):
+            with self.assertRaises(RuntimeError) as ctx:
+                ka._request_json(["https://a.test"], "/x", {})
+        self.assertIn("exceeds 5 bytes", str(ctx.exception))
+
+    def test_oversized_error_body_is_bounded(self):
+        err = self._http_error(429, "x" * 500)
+        with mock.patch.object(ka.urllib.request, "urlopen", side_effect=err), \
+                mock.patch.object(ka, "MAX_ERROR_BYTES", 16):
+            with self.assertRaises(RuntimeError) as ctx:
+                ka._request_json(["https://a.test"], "/x", {})
+        self.assertIn("HTTP 429", str(ctx.exception))
+
+    def test_read_bounded_stops_at_limit_plus_one(self):
+        class Stream:
+            def __init__(self):
+                self.calls = []
+
+            def read(self, n):
+                self.calls.append(n)
+                return b"a" * n
+
+        stream = Stream()
+        with self.assertRaises(ValueError):
+            ka._read_bounded(stream, 100)
+        self.assertEqual(sum(stream.calls), 101)
+        self.assertTrue(all(n <= 65536 for n in stream.calls))
 
 
 class TestMultiTimeframe(unittest.TestCase):
