@@ -65,11 +65,13 @@ class TestIndicators(unittest.TestCase):
             self.assertEqual(a[100][key], b[100][key], key)
 
     def test_rsi_reference_wilder(self):
-        closes = [44.0] * 14 + [44, 44.5, 45, 45.5, 46, 46.5, 47]
+        closes = [44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42,
+                  45.84, 46.08, 45.89, 46.03, 45.61, 46.28, 46.28]
         rsis = ka._rsi_series(closes, 14)
         self.assertIsNone(rsis[10])
-        self.assertTrue(all(v is None or 0 <= v <= 100 for v in rsis))
-        self.assertIsNotNone(rsis[-1])
+        self.assertAlmostEqual(rsis[14], 70.464135, places=5)
+        flat = ka._rsi_series([44.0] * 20, 14)
+        self.assertTrue(all(v is None for v in flat))
 
     def test_futures_context_parsing(self):
         seen = {}
@@ -203,6 +205,29 @@ class TestPatternsAndSignals(unittest.TestCase):
             with redirect_stdout(buf):
                 ka.print_report(a, lang)
             self.assertIn("MA60: N/A", buf.getvalue())
+
+    def test_short_history_advice_does_not_reference_missing_ma20(self):
+        rows = ka.add_indicators(make_rows(10))
+        self.assertIsNone(rows[-1]["ma20"])
+        for direction in (3, -2):
+            with mock.patch.object(ka, "compute_signals",
+                                   return_value=[{"direction": direction}]):
+                a = ka.build_analysis(rows, "BTCUSDT", "1h")
+            self.assertNotIn("MA20", a["advice"])
+            self.assertNotIn("MA20", a["advice_zh"])
+        self.assertIn("disclaimer", a)
+
+    def test_report_and_json_carry_disclaimer(self):
+        rows = ka.add_indicators(make_rows())
+        a = ka.build_analysis(rows, "BTCUSDT", "1h")
+        self.assertIn("not investment advice", a["disclaimer"])
+        self.assertIn("不构成投资建议", a["disclaimer_zh"])
+        for lang in ("en", "zh"):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ka.print_report(a, lang)
+            self.assertIn("not investment advice" if lang == "en" else "不构成投资建议",
+                          buf.getvalue())
 
     def test_report_omits_missing_funding_and_hardcoded_quote_unit(self):
         rows = ka.add_indicators(make_rows())
@@ -427,6 +452,22 @@ class TestMultiTimeframe(unittest.TestCase):
         self.assertIn("资金费率 +0.0100%", out)
         self.assertIn("持仓量 1,000.00", out)
 
+    def test_partial_timeframe_failure_exits_nonzero(self):
+        rows = ka.add_indicators(make_rows())
+        analysis = ka.build_analysis(rows, "BTCUSDT", "1h")
+        argv = ["multi_timeframe.py", "--timeframes", "1h,4h"]
+        buf, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(mt, "analyze_stock",
+                               side_effect=[analysis, RuntimeError("boom")]), \
+                mock.patch.object(sys, "argv", argv), \
+                redirect_stdout(buf), redirect_stderr(err), \
+                self.assertRaises(SystemExit) as ctx:
+            mt.main()
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("FAILED 4h: boom", err.getvalue())
+        self.assertIn("Partial result: 1 ok / 1 failed", err.getvalue())
+        self.assertIn("Combined score", buf.getvalue())
+
 
 class TestBatchAnalyze(unittest.TestCase):
     def test_text_shows_candle_and_futures(self):
@@ -448,6 +489,23 @@ class TestBatchAnalyze(unittest.TestCase):
         self.assertIn("candle: unfinished", out)
         self.assertIn("futures: funding +0.0100%", out)
         self.assertIn("OI 1,000.00", out)
+        self.assertIn("not investment advice", out)
+        self.assertIn("disclaimer", analysis)
+
+    def test_partial_symbol_failure_exits_nonzero(self):
+        rows = ka.add_indicators(make_rows())
+        analysis = ka.build_analysis(rows, "BTCUSDT", "1h")
+        argv = ["batch_analyze.py", "BTCUSDT", "NOPEUSDT"]
+        buf, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(ba, "analyze_stock",
+                               side_effect=[analysis, RuntimeError("bad symbol")]), \
+                mock.patch.object(sys, "argv", argv), \
+                redirect_stdout(buf), redirect_stderr(err), \
+                self.assertRaises(SystemExit) as ctx:
+            ba.main()
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("FAILED NOPEUSDT: bad symbol", err.getvalue())
+        self.assertIn("Done: 1 ok / 1 failed", err.getvalue())
 
 
 if __name__ == "__main__":
