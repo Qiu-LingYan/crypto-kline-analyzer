@@ -121,7 +121,7 @@ flowchart LR
     S1 --> O["文字报告 / JSON / PNG 图表"]
 ```
 
-核心脚本仅用标准库；只有请求画图时才惰性导入 `matplotlib`。`tests/` 有 9 个离线单测（合成 K 线，不联网）：
+核心脚本仅用标准库；只有请求画图时才惰性导入 `matplotlib`。`tests/` 有 18 个离线单测（合成 K 线，不联网）：
 
 ```bash
 python3 -m unittest discover -s tests -v
