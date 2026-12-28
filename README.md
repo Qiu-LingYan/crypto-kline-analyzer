@@ -109,28 +109,27 @@ networks; the feature degrades gracefully and the rest of the report still works
 BTCUSDT 4h — Technical Analysis
 ========================================================
 [24h Ticker]
-  Last price: 48,631.30  Change: -1.21%
-[Latest candle] 2026-12-28 00:00 UTC (unfinished — indicators use live data)
+  Last price: 48,418.79  Change: -1.68%
+[Latest candle] 2026-12-28 04:00 UTC (unfinished — indicators use live data)
 
 [Trend — moving averages]
-  MA5: 49,615.51  price below
-  MA20: 49,517.54  price below
-  MA60: 47,483.62  price above
+  MA5: 49,287.24  price below
+  MA20: 49,475.72  price below
+  MA60: 47,542.71  price above
 
 [Momentum]
-  RSI(14): 47.4 (neutral)
-  MACD: DIF=452.2  DEA=614.6  hist=-324.7 (bearish cross)
+  RSI(14): 45.6 (neutral)
+  MACD: DIF=338.2  DEA=560  hist=-443.6 (bearish cross)
 
 [Signals]
-  bullish  MA stack: MA5 > MA10 > MA20 — bullish stack
   bearish  Price vs MA20: close below MA20 — medium-term bearish
-  bearish  MACD: DIF(452.2) < DEA(614.6) — bearish momentum
-  neutral  RSI: RSI(14)=47.4 neutral zone
+  bearish  MACD: DIF(338.2) < DEA(560) — bearish momentum
+  neutral  RSI: RSI(14)=45.6 neutral zone
   bullish  Bollinger Bands: close below lower band — short-term oversold
 
 [Verdict]
-  Technical score: +0 / 5 (neutral)
-  Next-candle heuristic: up 48% / down 47% / flat 5%
+  Technical score: -2 / 5 (bearish)
+  Next-candle heuristic: up 32% / down 63% / flat 5%
 ```
 
 The full output is in [examples/report.txt](examples/report.txt).
@@ -203,7 +202,7 @@ Run on the latest 1000 BTCUSDT 4h candles (2026-12-28, 10 bps per side):
 | Metric | Value |
 |---|---|
 | Strategy return | −13.16% |
-| Buy & hold | −24.16% |
+| Buy & hold | −24.61% |
 | Max drawdown | −33.52% |
 | Trades | 48 |
 | Win rate | 14.6% |

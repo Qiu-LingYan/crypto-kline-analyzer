@@ -1,10 +1,12 @@
+import importlib.util
 import io
 import json
 import math
 import os
 import sys
+import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
@@ -12,6 +14,7 @@ sys.path.insert(0, SCRIPTS)
 
 import backtest  # noqa: E402
 import kline_analyzer as ka  # noqa: E402
+import multi_timeframe as mt  # noqa: E402
 
 
 def make_rows(n=260):
@@ -66,21 +69,38 @@ class TestIndicators(unittest.TestCase):
         self.assertIsNotNone(rsis[-1])
 
     def test_futures_context_parsing(self):
+        seen = {}
+
         def fake(hosts, path, params):
+            seen[path] = params
             if "premiumIndex" in path:
                 return {"markPrice": "50000.5", "indexPrice": "49990.0",
                         "lastFundingRate": "0.0001", "nextFundingTime": 1700003600000}
             if "openInterestHist" in path:
-                return [{"sumOpenInterest": "1000"}, {"sumOpenInterest": "1100"}]
+                return [{"sumOpenInterest": str(1000 + i * 10)} for i in range(25)]
             raise AssertionError(path)
 
         with mock.patch.object(ka, "_request_json", side_effect=fake):
             fx = ka.fetch_futures_context("BTCUSDT")
         self.assertAlmostEqual(fx["mark_price"], 50000.5)
         self.assertAlmostEqual(fx["funding_rate"], 0.0001)
-        self.assertAlmostEqual(fx["open_interest"], 1100.0)
-        self.assertAlmostEqual(fx["open_interest_change_24h_pct"], 10.0)
+        self.assertAlmostEqual(fx["open_interest"], 1240.0)
+        self.assertAlmostEqual(fx["open_interest_change_24h_pct"], 24.0)
         self.assertIn("next_funding_time", fx)
+        self.assertEqual(seen["/futures/data/openInterestHist"]["limit"], 25)
+
+    def test_futures_context_omits_funding_when_premium_fails(self):
+        def fake(hosts, path, params):
+            if "premiumIndex" in path:
+                raise RuntimeError("HTTP 451")
+            if "openInterestHist" in path:
+                return [{"sumOpenInterest": "1000"}, {"sumOpenInterest": "1100"}]
+            raise AssertionError(path)
+
+        with mock.patch.object(ka, "_request_json", side_effect=fake):
+            fx = ka.fetch_futures_context("BTCUSDT")
+        self.assertNotIn("funding_rate", fx)
+        self.assertAlmostEqual(fx["open_interest"], 1100.0)
 
 
 class TestPatternsAndSignals(unittest.TestCase):
@@ -104,6 +124,73 @@ class TestPatternsAndSignals(unittest.TestCase):
         self.assertIn(p["bias"], ("bullish", "bearish", "neutral"))
         self.assertTrue(a["signals"])
         json.dumps(a)  # must be JSON-serialisable
+
+    def test_equal_price_signals_are_neutral(self):
+        rows = make_rows(100)
+        for r in rows:
+            r["open"] = r["high"] = r["low"] = r["close"] = 100.0
+        rows = ka.add_indicators(rows)
+        signals = {s["name"]: s["direction"] for s in ka.compute_signals(rows)}
+        self.assertEqual(signals["Price vs MA20"], 0)
+        self.assertEqual(signals["MACD"], 0)
+        self.assertEqual(signals["Bollinger Bands"], 0)
+        a = ka.build_analysis(rows, "BTCUSDT", "1h")
+        self.assertEqual(a["score"], 0)
+
+    def test_short_history_report_handles_missing_ma60(self):
+        rows = ka.add_indicators(make_rows(30))
+        a = ka.build_analysis(rows, "BTCUSDT", "1h")
+        for lang in ("en", "zh"):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ka.print_report(a, lang)
+            self.assertIn("MA60: N/A", buf.getvalue())
+
+    def test_report_omits_missing_funding_and_hardcoded_quote_unit(self):
+        rows = ka.add_indicators(make_rows())
+        a = ka.build_analysis(
+            rows, "ETHBTC", "1h",
+            realtime={"price": 0.05, "change_pct": 1.2, "high": 0.051,
+                      "low": 0.049, "volume": 100.0, "quote_volume": 12340.0},
+            futures={"mark_price": 0.05, "open_interest": 1000.0},
+        )
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            ka.print_report(a, "en")
+        out = buf.getvalue()
+        self.assertNotIn("Funding rate", out)
+        self.assertNotIn("+0.0000%", out)
+        self.assertNotIn("USDT", out)
+
+    def test_json_mode_keeps_stdout_parseable_when_plotting(self):
+        rows = make_rows(80)
+        argv = ["kline_analyzer.py", "--json", "--limit", "80"]
+        buf, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(ka, "fetch_klines", return_value=[dict(r) for r in rows]), \
+                mock.patch.object(ka, "plot_chart", return_value=True), \
+                mock.patch.object(sys, "argv", argv), \
+                redirect_stdout(buf), redirect_stderr(err):
+            ka.main()
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["symbol"], "BTCUSDT")
+        self.assertNotIn("Chart saved:", buf.getvalue())
+        self.assertIn("Chart saved:", err.getvalue())
+
+    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "matplotlib not installed")
+    def test_plot_replaces_symlink_instead_of_following_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            victim = os.path.join(tmp, "victim.txt")
+            with open(victim, "w", encoding="utf-8") as f:
+                f.write("keep")
+            link = os.path.join(tmp, "chart.png")
+            os.symlink(victim, link)
+            rows = ka.add_indicators(make_rows(30))
+            self.assertTrue(ka.plot_chart(rows, "BTCUSDT", "1h", link))
+            with open(victim, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "keep")
+            self.assertFalse(os.path.islink(link))
+            with open(link, "rb") as f:
+                self.assertTrue(f.read(8).startswith(b"\x89PNG"))
 
     def test_text_reports_both_languages(self):
         rows = ka.add_indicators(make_rows())
@@ -140,6 +227,39 @@ class TestBacktest(unittest.TestCase):
     def test_backtest_rejects_short_history(self):
         with self.assertRaises(ValueError):
             backtest.run_backtest(make_rows(50))
+
+    def test_backtest_deducts_final_exit_fee(self):
+        rows = make_rows(100)
+        for r in rows:
+            r["open"] = r["high"] = r["low"] = r["close"] = 100.0
+        with mock.patch.object(backtest, "compute_signals", return_value=[{"direction": 5}]):
+            res = backtest.run_backtest(rows, fee_bps=10, enter=2, exit_at=-1)
+        self.assertEqual(res["trades"], 1)
+        self.assertEqual(res["strategy_return_pct"], -0.2)
+        self.assertEqual(res["avg_trade_pct"], -0.2)
+
+
+class TestMultiTimeframe(unittest.TestCase):
+    def test_vs_ma20_labels(self):
+        self.assertEqual(mt.format_vs_ma20(100, None), "N/A")
+        self.assertEqual(mt.format_vs_ma20(101, 100), "above")
+        self.assertEqual(mt.format_vs_ma20(99, 100), "below")
+        self.assertEqual(mt.format_vs_ma20(100, 100), "at")
+        self.assertEqual(mt.format_vs_ma20(101, 100, zh=True), "上方")
+        self.assertEqual(mt.format_vs_ma20(99, 100, zh=True), "下方")
+        self.assertEqual(mt.format_vs_ma20(100, 100, zh=True), "持平")
+
+    def test_chinese_header_names_ma20_comparison(self):
+        rows = ka.add_indicators(make_rows())
+        analysis = ka.build_analysis(rows, "BTCUSDT", "1h")
+        argv = ["multi_timeframe.py", "--timeframes", "1h", "--lang", "zh"]
+        buf = io.StringIO()
+        with mock.patch.object(mt, "analyze_stock", return_value=analysis), \
+                mock.patch.object(sys, "argv", argv), redirect_stdout(buf):
+            mt.main()
+        out = buf.getvalue()
+        self.assertIn("相对MA20", out)
+        self.assertNotIn("MACD", out)
 
 
 if __name__ == "__main__":
