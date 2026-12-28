@@ -197,6 +197,39 @@ class TestPatternsAndSignals(unittest.TestCase):
         a = ka.build_analysis(rows, "BTCUSDT", "1h")
         self.assertEqual(a["score"], 0)
 
+    def test_bollinger_band_equality_is_neutral_in_signals_and_report(self):
+        def row(close):
+            return {"open": close, "high": close, "low": close, "close": close,
+                    "open_time": 1700000000000, "close_time": 1700003599999,
+                    "volume": 100.0, "quote_volume": 100.0,
+                    "ma5": close, "ma10": close, "ma20": close,
+                    "dif": 0.0, "dea": 0.0, "macd": 0.0, "rsi14": 50.0,
+                    "boll_up": 101.0, "boll_mid": 100.0, "boll_low": 99.0}
+        rows = [row(100.0), row(100.0), row(101.0)]
+        signals = {x["name"]: x for x in ka.compute_signals(rows)}
+        self.assertEqual(signals["Bollinger Bands"]["direction"], 0)
+        self.assertIn("at upper band", signals["Bollinger Bands"]["detail"])
+        rows[-1] = row(99.0)
+        signals = {x["name"]: x for x in ka.compute_signals(rows)}
+        self.assertEqual(signals["Bollinger Bands"]["direction"], 0)
+        self.assertIn("at lower band", signals["Bollinger Bands"]["detail"])
+        for value, label in ((101.0, "at upper band"), (99.0, "at lower band"),
+                             (100.0, "at midline")):
+            rows = [row(100.0), row(100.0), row(value)]
+            rows = ka.add_indicators(rows)
+            rows[-1]["boll_up"], rows[-1]["boll_mid"], rows[-1]["boll_low"] = 101.0, 100.0, 99.0
+            a = ka.build_analysis(rows, "BTCUSDT", "1h")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ka.print_report(a, "en")
+            self.assertIn(label, buf.getvalue())
+
+    def test_report_and_errors_strip_terminal_control_characters(self):
+        rows = ka.add_indicators(make_rows())
+        a = ka.build_analysis(rows, "BTCUSDT\x1b[31m", "1h")
+        self.assertEqual(a["symbol"], "BTCUSDT [31M")
+        self.assertEqual(ka.sanitize_terminal("a\x1b[31m\n\u202eb"), "a [31m  b")
+
     def test_short_history_report_handles_missing_ma60(self):
         rows = ka.add_indicators(make_rows(30))
         a = ka.build_analysis(rows, "BTCUSDT", "1h")
@@ -355,6 +388,26 @@ class TestBacktest(unittest.TestCase):
         self.assertAlmostEqual(res["strategy_return_pct"], -19.0)
         self.assertAlmostEqual(res["avg_trade_pct"], -19.0)
 
+    def test_backtest_drawdown_includes_entry_fee_before_next_bar_return(self):
+        rows = make_rows(90)
+        for idx, r in enumerate(rows):
+            close = 100.0
+            if idx == 61:
+                close = 90.0
+            elif idx > 61 and idx < 71:
+                close = 90.0
+            elif idx >= 71:
+                close = 108.0
+            r["open"] = r["high"] = r["low"] = r["close"] = close
+
+        def signals(rows_arg, idx=None):
+            score = 5 if idx in (60, 70) else -5 if idx == 61 else 0
+            return [{"direction": score}]
+
+        with mock.patch.object(backtest, "compute_signals", side_effect=signals):
+            res = backtest.run_backtest(rows, fee_bps=1000, enter=2, exit_at=-1)
+        self.assertAlmostEqual(res["max_drawdown_pct"], -34.39, places=2)
+
     def test_backtest_excludes_still_forming_candle(self):
         rows = make_rows(100)
         rows[-1]["open_time"] = int(time.time() * 1000) + 3600000
@@ -403,6 +456,40 @@ class TestRequestJson(unittest.TestCase):
                 mock.patch.object(ka.time, "sleep") as sleep:
             ka._request_json(["https://a.test", "https://b.test"], "/x", {})
         sleep.assert_called_once_with(ka.MAX_RETRY_AFTER_SECONDS)
+
+    def test_rate_limit_without_header_uses_default_delay_before_failover(self):
+        err = self._http_error(429, '{"msg":"Too many requests"}')
+        with mock.patch.object(ka.urllib.request, "urlopen",
+                               side_effect=[err, self._Resp({"ok": True})]), \
+                mock.patch.object(ka.time, "sleep") as sleep:
+            out = ka._request_json(["https://a.test", "https://b.test"], "/x", {})
+        self.assertEqual(out, {"ok": True})
+        sleep.assert_called_once_with(ka.DEFAULT_RETRY_DELAY_SECONDS)
+
+    def test_rate_limit_retries_single_host_after_retry_after(self):
+        err = self._http_error(429, '{"msg":"slow down"}', {"Retry-After": "1"})
+        with mock.patch.object(ka.urllib.request, "urlopen",
+                               side_effect=[err, self._Resp({"ok": True})]) as up, \
+                mock.patch.object(ka.time, "sleep") as sleep:
+            out = ka._request_json(["https://a.test"], "/x", {})
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(up.call_count, 2)
+        sleep.assert_called_once_with(1.0)
+
+    def test_rate_limit_accepts_http_date_retry_after(self):
+        delay = ka._retry_after_seconds({"Retry-After": "Wed, 21 Oct 2099 07:28:00 GMT"})
+        self.assertEqual(delay, ka.MAX_RETRY_AFTER_SECONDS)
+        self.assertIsNone(ka._retry_after_seconds({"Retry-After": "not-a-date"}))
+
+    def test_error_message_control_characters_are_sanitized(self):
+        err = self._http_error(400, '{"msg":"bad\\u001b[31m stuff\\nnext"}')
+        with mock.patch.object(ka.urllib.request, "urlopen", side_effect=err):
+            with self.assertRaises(RuntimeError) as ctx:
+                ka._request_json(["https://a.test"], "/x", {})
+        text = str(ctx.exception)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\n", text)
+        self.assertIn("bad [31m stuff next", text)
 
     def test_rate_limit_error_keeps_api_message(self):
         err = self._http_error(429, '{"msg":"Too many requests; IP banned"}')
