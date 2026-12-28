@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -13,6 +14,7 @@ SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, SCRIPTS)
 
 import backtest  # noqa: E402
+import batch_analyze as ba  # noqa: E402
 import kline_analyzer as ka  # noqa: E402
 import multi_timeframe as mt  # noqa: E402
 
@@ -97,10 +99,12 @@ class TestIndicators(unittest.TestCase):
                 return [{"sumOpenInterest": "1000"}, {"sumOpenInterest": "1100"}]
             raise AssertionError(path)
 
-        with mock.patch.object(ka, "_request_json", side_effect=fake):
+        err = io.StringIO()
+        with mock.patch.object(ka, "_request_json", side_effect=fake), redirect_stderr(err):
             fx = ka.fetch_futures_context("BTCUSDT")
         self.assertNotIn("funding_rate", fx)
         self.assertAlmostEqual(fx["open_interest"], 1100.0)
+        self.assertIn("premiumIndex unavailable", err.getvalue())
 
 
 class TestPatternsAndSignals(unittest.TestCase):
@@ -112,6 +116,31 @@ class TestPatternsAndSignals(unittest.TestCase):
         ]
         names = [p[0] for p in ka.detect_patterns(rows)]
         self.assertIn("Doji", names)
+
+    def test_shadow_patterns_direction(self):
+        hanging = [
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0},
+            {"open": 100.0, "high": 110.0, "low": 100.0, "close": 110.0},
+            {"open": 110.5, "high": 111.2, "low": 107.0, "close": 111.0},
+        ]
+        pats = ka.detect_patterns(hanging)
+        self.assertIn(("Hanging man", "上吊线", -1), pats)
+        self.assertNotIn("Hammer", [p[0] for p in pats])
+        hammer = [
+            {"open": 110.0, "high": 110.0, "low": 109.0, "close": 110.0},
+            {"open": 110.0, "high": 110.0, "low": 100.0, "close": 100.0},
+            {"open": 99.5, "high": 100.2, "low": 96.0, "close": 100.0},
+        ]
+        pats = ka.detect_patterns(hammer)
+        self.assertIn(("Hammer", "锤子线", 1), pats)
+        shooting = [
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0},
+            {"open": 100.0, "high": 110.0, "low": 100.0, "close": 110.0},
+            {"open": 110.0, "high": 113.0, "low": 109.4, "close": 109.5},
+        ]
+        pats = ka.detect_patterns(shooting)
+        self.assertIn(("Shooting star", "流星线", -1), pats)
+        self.assertNotIn("Hanging man", [p[0] for p in pats])
 
     def test_analysis_shape_and_probabilities(self):
         rows = ka.add_indicators(make_rows())
@@ -238,6 +267,22 @@ class TestBacktest(unittest.TestCase):
         self.assertEqual(res["strategy_return_pct"], -0.2)
         self.assertEqual(res["avg_trade_pct"], -0.2)
 
+    def test_backtest_uses_multiplicative_fees(self):
+        rows = make_rows(100)
+        for r in rows:
+            r["open"] = r["high"] = r["low"] = r["close"] = 100.0
+        with mock.patch.object(backtest, "compute_signals", return_value=[{"direction": 5}]):
+            res = backtest.run_backtest(rows, fee_bps=1000, enter=2, exit_at=-1)
+        self.assertAlmostEqual(res["strategy_return_pct"], -19.0)
+        self.assertAlmostEqual(res["avg_trade_pct"], -19.0)
+
+    def test_backtest_excludes_still_forming_candle(self):
+        rows = make_rows(100)
+        rows[-1]["open_time"] = int(time.time() * 1000) + 3600000
+        rows[-1]["close_time"] = rows[-1]["open_time"] + 3599999
+        res = backtest.run_backtest(rows, fee_bps=10, enter=2, exit_at=-1)
+        self.assertEqual(res["end"], rows[-2]["open_time"])
+
 
 class TestMultiTimeframe(unittest.TestCase):
     def test_vs_ma20_labels(self):
@@ -260,6 +305,48 @@ class TestMultiTimeframe(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("相对MA20", out)
         self.assertNotIn("MACD", out)
+
+    def test_text_shows_unfinished_status_and_futures(self):
+        rows = ka.add_indicators(make_rows())
+        analysis = ka.build_analysis(rows, "BTCUSDT", "1h")
+        analysis["unfinished"] = True
+        analysis["futures"] = {
+            "funding_rate": 0.0001,
+            "open_interest": 1000.0,
+            "open_interest_change_24h_pct": 1.5,
+        }
+        argv = ["multi_timeframe.py", "--timeframes", "1h", "--lang", "zh", "--futures"]
+        buf = io.StringIO()
+        with mock.patch.object(mt, "analyze_stock", return_value=analysis), \
+                mock.patch.object(sys, "argv", argv), redirect_stdout(buf):
+            mt.main()
+        out = buf.getvalue()
+        self.assertIn("未收盘", out)
+        self.assertIn("临时数据", out)
+        self.assertIn("资金费率 +0.0100%", out)
+        self.assertIn("持仓量 1,000.00", out)
+
+
+class TestBatchAnalyze(unittest.TestCase):
+    def test_text_shows_candle_and_futures(self):
+        rows = ka.add_indicators(make_rows())
+        analysis = ka.build_analysis(rows, "BTCUSDT", "1h")
+        analysis["unfinished"] = True
+        analysis["futures"] = {
+            "funding_rate": 0.0001,
+            "open_interest": 1000.0,
+            "open_interest_change_24h_pct": 1.5,
+        }
+        argv = ["batch_analyze.py", "BTCUSDT", "--futures"]
+        buf = io.StringIO()
+        with mock.patch.object(ba, "analyze_stock", return_value=analysis), \
+                mock.patch.object(sys, "argv", argv), redirect_stdout(buf), \
+                self.assertRaises(SystemExit):
+            ba.main()
+        out = buf.getvalue()
+        self.assertIn("candle: unfinished", out)
+        self.assertIn("futures: funding +0.0100%", out)
+        self.assertIn("OI 1,000.00", out)
 
 
 if __name__ == "__main__":

@@ -193,16 +193,16 @@ python3 scripts/backtest.py --symbol BTCUSDT --interval 4h --limit 1000 \
 ## Backtest
 
 The backtest is deliberately simple and reproducible: signals at bar *i*'s close are applied
-to bar *i+1*'s close-to-close return (no look-ahead), the position is long (1) or flat (0),
+to bar *i+1*'s close-to-close return (no look-ahead), still-forming candles are excluded, the position is long (1) or flat (0),
 and a fee is charged on every position change (`--fee-bps`, default 10 bps per side).
 By default it goes long at score ≥ +2 and flat at score ≤ −1.
 
-Run on the latest 1000 BTCUSDT 4h candles (2026-12-28, 10 bps per side):
+Run on the latest 1000 BTCUSDT 4h candles fetched (the still-forming candle is excluded, 999 completed; 2026-12-28, 10 bps per side):
 
 | Metric | Value |
 |---|---|
 | Strategy return | −13.16% |
-| Buy & hold | −24.61% |
+| Buy & hold | −24.33% |
 | Max drawdown | −33.52% |
 | Trades | 48 |
 | Win rate | 14.6% |
@@ -236,7 +236,7 @@ flowchart LR
 | `scripts/multi_timeframe.py` | Multi-timeframe table and combined score |
 | `scripts/batch_analyze.py` | Loop over several symbols |
 | `scripts/backtest.py` | Next-bar score backtest with fees and drawdown |
-| `tests/` | 18 offline unit tests (synthetic candles, no network) |
+| `tests/` | 23 offline unit tests (synthetic candles, no network) |
 | `install.sh` | Copies the skill into agent skill folders |
 
 The core scripts import only the Python standard library. `matplotlib` is imported lazily
