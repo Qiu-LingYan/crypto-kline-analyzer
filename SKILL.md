@@ -86,7 +86,8 @@ Useful flags:
 - Backtests are simplified close-to-close simulations: a signal computed from bar *i*'s close
   is filled at that same close and earns bar *i+1*'s close-to-close return (no next-open fill,
   no slippage or funding). `--fee-bps` must be a non-negative finite number below 10000 and is
-  rejected otherwise. Negative results are valid results; present them honestly.
+  rejected otherwise; `--enter` must be greater than `--exit`. Negative results are valid
+  results; present them honestly.
 
 ## Files
 

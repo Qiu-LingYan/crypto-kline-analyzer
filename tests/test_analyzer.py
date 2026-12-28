@@ -404,6 +404,14 @@ class TestBacktest(unittest.TestCase):
         with self.assertRaises(ValueError):
             backtest.run_backtest(make_rows(50))
 
+    def test_backtest_rejects_conflicting_thresholds(self):
+        for enter, exit_at in ((0, 0), (-1, 2), (2, 2), (-5, 5)):
+            with self.assertRaises(ValueError, msg=(enter, exit_at)):
+                backtest.run_backtest(make_rows(100), enter=enter, exit_at=exit_at)
+        res = backtest.run_backtest(make_rows(100), enter=2, exit_at=-1)
+        self.assertEqual(res["enter_score"], 2)
+        self.assertEqual(res["exit_score"], -1)
+
     def test_backtest_deducts_final_exit_fee(self):
         rows = make_rows(100)
         for r in rows:
@@ -484,13 +492,17 @@ class TestRequestJson(unittest.TestCase):
         self.assertEqual(up.call_count, 2)
         sleep.assert_called_once_with(1.0)
 
-    def test_rate_limit_retry_after_is_capped(self):
+    def test_rate_limit_retry_after_over_cap_does_not_retry(self):
         err = self._http_error(418, '{"msg":"banned"}', {"Retry-After": "120"})
         with mock.patch.object(ka.urllib.request, "urlopen",
-                               side_effect=[err, self._Resp({"ok": True})]), \
+                               side_effect=[err, self._Resp({"ok": True})]) as up, \
                 mock.patch.object(ka.time, "sleep") as sleep:
-            ka._request_json(["https://a.test", "https://b.test"], "/x", {})
-        sleep.assert_called_once_with(ka.MAX_RETRY_AFTER_SECONDS)
+            with self.assertRaises(RuntimeError) as ctx:
+                ka._request_json(["https://a.test", "https://b.test"], "/x", {})
+        self.assertEqual(up.call_count, 1)
+        sleep.assert_not_called()
+        self.assertIn("HTTP 418", str(ctx.exception))
+        self.assertIn("Retry-After 120s exceeds", str(ctx.exception))
 
     def test_rate_limit_without_header_uses_default_delay_before_failover(self):
         err = self._http_error(429, '{"msg":"Too many requests"}')
@@ -513,7 +525,7 @@ class TestRequestJson(unittest.TestCase):
 
     def test_rate_limit_accepts_http_date_retry_after(self):
         delay = ka._retry_after_seconds({"Retry-After": "Wed, 21 Oct 2099 07:28:00 GMT"})
-        self.assertEqual(delay, ka.MAX_RETRY_AFTER_SECONDS)
+        self.assertGreater(delay, ka.MAX_RETRY_AFTER_SECONDS)
         self.assertIsNone(ka._retry_after_seconds({"Retry-After": "not-a-date"}))
 
     def test_error_message_control_characters_are_sanitized(self):
@@ -551,6 +563,21 @@ class TestRequestJson(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 ka._request_json(["https://a.test"], "/x", {})
         self.assertIn("HTTP 429", str(ctx.exception))
+
+    def test_fetch_klines_validates_record_count_and_shape(self):
+        def record(i):
+            return [1700000000000 + i * 60000, "100", "101", "99", "100.5",
+                    "12", 1700000060000 + i * 60000, "1234", 5]
+
+        with mock.patch.object(ka, "_request_json", return_value=[record(0)]):
+            rows = ka.fetch_klines("BTCUSDT", "1m", limit=1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["close"], 100.5)
+
+        for payload in ({}, [], [record(0), record(1)], [["partial"]]):
+            with mock.patch.object(ka, "_request_json", return_value=payload):
+                with self.assertRaises(RuntimeError, msg=repr(payload)):
+                    ka.fetch_klines("BTCUSDT", "1m", limit=1)
 
     def test_read_bounded_stops_at_limit_plus_one(self):
         class Stream:
@@ -649,6 +676,25 @@ class TestBatchAnalyze(unittest.TestCase):
         self.assertIn("OI 1,000.00", out)
         self.assertIn("not investment advice", out)
         self.assertIn("disclaimer", analysis)
+
+    def test_realtime_price_is_labeled_separately_from_close(self):
+        rows = ka.add_indicators(make_rows())
+        analysis = ka.build_analysis(
+            rows, "BTCUSDT", "1h",
+            realtime={"price": 777.0, "change_pct": 1.2, "high": 780.0,
+                      "low": 770.0, "volume": 100.0, "quote_volume": 12340.0},
+        )
+        argv = ["batch_analyze.py", "BTCUSDT", "--realtime"]
+        buf = io.StringIO()
+        with mock.patch.object(ba, "analyze_stock", return_value=analysis), \
+                mock.patch.object(sys, "argv", argv), redirect_stdout(buf), \
+                self.assertRaises(SystemExit):
+            ba.main()
+        out = buf.getvalue()
+        close = f"{analysis['indicators']['close']:,.4g}"
+        self.assertIn(f"close {close}", out)
+        self.assertIn("last 777", out)
+        self.assertNotIn("close 777", out)
 
     def test_partial_symbol_failure_exits_nonzero(self):
         rows = ka.add_indicators(make_rows())

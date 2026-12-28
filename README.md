@@ -198,7 +198,8 @@ filled at that same close and earns bar *i+1*'s close-to-close return (no look-a
 no next-open fill), still-forming candles are excluded, the position is long (1) or flat (0),
 and a fee is charged on every position change (`--fee-bps`, default 10 bps per side; it must be
 a finite number in `[0, 10000)` and is rejected otherwise).
-By default it goes long at score ≥ +2 and flat at score ≤ −1.
+By default it goes long at score ≥ +2 and flat at score ≤ −1; `--enter` must be greater than
+`--exit` so the two thresholds cannot conflict.
 
 Run on the latest 1000 BTCUSDT 4h candles fetched (the still-forming candle is excluded, 999 completed; 2026-12-28, 10 bps per side):
 
