@@ -17,7 +17,7 @@ BTCUSDT 4h — Technical Analysis
   MACD: DIF=338.2  DEA=560  hist=-443.6 (bearish cross)
 
 [Bollinger Bands BOLL(20,2)]
-  upper 50,440.04 / mid 49,475.72 / lower 48,511.40
+  upper 50,415.62 / mid 49,475.72 / lower 48,535.82
   Position: below lower band
 
 [Candlestick patterns]

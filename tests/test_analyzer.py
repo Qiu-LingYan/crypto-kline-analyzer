@@ -50,6 +50,10 @@ class TestIndicators(unittest.TestCase):
         closes = [r["close"] for r in rows]
         self.assertAlmostEqual(last["ma20"], sum(closes[-20:]) / 20)
         self.assertAlmostEqual(last["boll_mid"], sum(closes[-20:]) / 20)
+        window = closes[-20:]
+        population_sd = math.sqrt(sum((x - last["boll_mid"]) ** 2 for x in window) / 20)
+        self.assertAlmostEqual(last["boll_up"], last["boll_mid"] + 2 * population_sd)
+        self.assertAlmostEqual(last["boll_low"], last["boll_mid"] - 2 * population_sd)
         self.assertLess(last["boll_low"], last["boll_mid"])
         self.assertLess(last["boll_mid"], last["boll_up"])
         self.assertTrue(0 <= last["rsi14"] <= 100)
@@ -249,6 +253,31 @@ class TestPatternsAndSignals(unittest.TestCase):
             self.assertNotIn("MA20", a["advice"])
             self.assertNotIn("MA20", a["advice_zh"])
         self.assertIn("disclaimer", a)
+
+    def test_ma20_advice_only_when_price_is_on_the_correct_side(self):
+        rows = ka.add_indicators(make_rows(100))
+        close = rows[-1]["close"]
+        cases = [
+            (3, close - 1, True, "stop below MA20", "MA20"),
+            (3, close, False, "recent support", "支撑位"),
+            (3, close + 1, False, "recent support", "支撑位"),
+            (-2, close + 1, True, "exit above MA20", "MA20"),
+            (-2, close, False, "recent resistance", "阻力位"),
+            (-2, close - 1, False, "recent resistance", "阻力位"),
+        ]
+        for direction, ma20, uses_ma20, en_text, zh_text in cases:
+            rows[-1]["ma20"] = ma20
+            with mock.patch.object(ka, "compute_signals",
+                                   return_value=[{"direction": direction}]):
+                a = ka.build_analysis(rows, "BTCUSDT", "1h")
+            if uses_ma20:
+                self.assertIn(en_text, a["advice"], (direction, ma20))
+                self.assertIn(zh_text, a["advice_zh"], (direction, ma20))
+            else:
+                self.assertNotIn("MA20", a["advice"], (direction, ma20))
+                self.assertNotIn("MA20", a["advice_zh"], (direction, ma20))
+                self.assertIn(en_text, a["advice"], (direction, ma20))
+                self.assertIn(zh_text, a["advice_zh"], (direction, ma20))
 
     def test_report_and_json_carry_disclaimer(self):
         rows = ka.add_indicators(make_rows())

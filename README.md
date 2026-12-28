@@ -206,7 +206,7 @@ Run on the latest 1000 BTCUSDT 4h candles fetched (the still-forming candle is e
 | Metric | Value |
 |---|---|
 | Strategy return | −13.16% |
-| Buy & hold | −24.33% |
+| Buy & hold | −25.15% |
 | Max drawdown | −33.52% |
 | Trades | 48 |
 | Win rate | 14.6% |
@@ -264,8 +264,8 @@ proxy. No credentials are ever needed or accepted.
 - **Probabilities are a display mapping**, not a fitted model. The score is an unweighted sum
   of seven rule-based votes clamped to −5..+5.
 - **Indicator definitions vary by platform.** RSI here is Wilder-smoothed; MACD is
-  EMA(12) − EMA(26) with an EMA(9) signal and a ×2 histogram; Bollinger Bands use the sample
-  standard deviation over 20 bars.
+  EMA(12) − EMA(26) with an EMA(9) signal and a ×2 histogram; Bollinger Bands use the
+  population standard deviation over 20 bars.
 - **Pattern detection is textbook-simple** (body/wick ratios on the last three bars). It does
   not detect chart patterns or multi-bar structures beyond two-candle engulfing.
 - **Backtest is simplified**: close-to-close fills (signal computed at bar *i*'s close and
